@@ -1,4 +1,4 @@
-const CACHE_NAME = 'district-10a-v5';
+const CACHE_NAME = 'district-10a-v6';
 const ASSETS = [
   './',
   './index.html',

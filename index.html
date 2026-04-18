@@ -776,26 +776,14 @@
     }
 
     function fuzzyMatchStreet(parsed) {
-      // Reuse the normalized search path for consistency with the Type tab.
+      // Reuse the normalized search path (which already has per-token
+      // Levenshtein tolerance). If no street-name token matches anywhere
+      // in the district, return null so the caller can report "not in
+      // district" rather than guessing at a random avenue.
       const q = parsed.streetQuery || parsed.streetName || '';
       if (!q || q.length < 2) return null;
       const hits = searchStreets(q);
-      if (hits.length > 0) return hits[0];
-
-      // Fallback: levenshtein against the core name for misheard speech.
-      const qWords = normalizeQuery(q).split(' ').filter(Boolean);
-      const scored = streetIndex.map(s => {
-        let score = 0;
-        for (const qw of qWords) {
-          for (const sw of s.words) {
-            const d = levenshtein(qw, sw);
-            if (d <= 2) score += Math.max(0, 15 - d * 5);
-          }
-        }
-        return { ...s, score };
-      }).filter(s => s.score > 5);
-      scored.sort((a, b) => b.score - a.score);
-      return scored[0] || null;
+      return hits[0] || null;
     }
 
     // ========== Voice: Speech Recognition ==========

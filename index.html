@@ -1163,9 +1163,14 @@
           const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
           let msg;
           if (err.code === 1) {
-            msg = isIOS
-              ? 'Location denied. iPhone: Settings → Safari → Location → Allow, then reload. If installed as an app: Settings → Privacy → Location Services → (this app) → While Using.'
-              : 'Location denied. Android: tap the lock icon in the address bar → Permissions → Location → Allow, then reload.';
+            const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone;
+            if (isStandalone && isIOS) {
+              msg = 'Location denied. This app is installed on your home screen — open Settings → Privacy & Security → Location Services → (this app) → While Using.';
+            } else if (isIOS) {
+              msg = 'Location denied. Fastest fix: tap the "aA" button on the left of the address bar → Website Settings → Location → Allow, then tap Use My Current Location again.';
+            } else {
+              msg = 'Location denied. Fastest fix: tap the lock icon on the left of the address bar → Permissions → Location → Allow, then tap Use My Current Location again.';
+            }
           } else if (err.code === 2) {
             // Retry once at lower accuracy — iOS sometimes fails high-accuracy indoors
             navigator.geolocation.getCurrentPosition(

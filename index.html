@@ -342,13 +342,7 @@
 
     <!-- Voice Panel -->
     <div id="panel-voice" class="panel">
-      <div id="voice-permission" class="voice-container" style="text-align:center;padding:40px 20px;">
-        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="var(--primary)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="margin-bottom:16px;"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
-        <div style="font-weight:600;font-size:17px;margin-bottom:8px;">Microphone Access Needed</div>
-        <div style="color:var(--text-muted);font-size:14px;line-height:1.5;margin-bottom:20px;">To use voice lookup, this app needs permission to listen through your microphone. Your audio is processed on-device.</div>
-        <button id="grant-mic-btn" style="background:var(--primary);color:#fff;border:none;padding:14px 32px;border-radius:12px;font-size:16px;font-weight:600;cursor:pointer;">Allow Microphone</button>
-      </div>
-      <div id="voice-supported" class="voice-container" style="display:none;">
+      <div id="voice-supported" class="voice-container">
         <button class="mic-btn" id="mic-btn" aria-label="Start listening">
           <svg id="mic-icon" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
         </button>
@@ -404,13 +398,7 @@
 
     <!-- GPS Panel -->
     <div id="panel-gps" class="panel">
-      <div id="gps-permission" style="text-align:center;padding:40px 20px;">
-        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="var(--primary)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="margin-bottom:16px;"><circle cx="12" cy="12" r="10"></circle><line x1="22" y1="12" x2="18" y2="12"></line><line x1="6" y1="12" x2="2" y2="12"></line><line x1="12" y1="6" x2="12" y2="2"></line><line x1="12" y1="22" x2="12" y2="18"></line><circle cx="12" cy="12" r="3" fill="var(--primary)"></circle></svg>
-        <div style="font-weight:600;font-size:17px;margin-bottom:8px;">Location Access Needed</div>
-        <div style="color:var(--text-muted);font-size:14px;line-height:1.5;margin-bottom:20px;">To check if you're standing inside the district, this app needs your GPS location. Your location stays on-device.</div>
-        <button id="grant-gps-btn" style="background:var(--primary);color:#fff;border:none;padding:14px 32px;border-radius:12px;font-size:16px;font-weight:600;cursor:pointer;">Allow Location</button>
-      </div>
-      <div id="gps-controls" style="display:none;">
+      <div id="gps-controls">
       <button class="gps-btn" id="gps-btn">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="22" y1="12" x2="18" y2="12"></line><line x1="6" y1="12" x2="2" y2="12"></line><line x1="12" y1="6" x2="12" y2="2"></line><line x1="12" y1="22" x2="12" y2="18"></line><circle cx="12" cy="12" r="3" fill="currentColor"></circle></svg>
         Use My Current Location
@@ -467,27 +455,76 @@
     const streetIndex = streetNames.map(name => ({
       name,
       lower: name.toLowerCase(),
+      words: name.toLowerCase().split(/\s+/),
       data: DISTRICT_ADDRESSES[name]
     }));
 
+    // Each abbreviation maps to ALL possible expansions. "st" is ambiguous
+    // (saint OR street) so we try both. DB streets are already in long form
+    // ("SOUTH SAINT LAWRENCE AVENUE"), so we only need to expand the query.
+    const ABBREV = {
+      n: ['north'], s: ['south'], e: ['east'], w: ['west'],
+      no: ['north'], so: ['south'],
+      st: ['saint', 'street'],
+      ave: ['avenue'], av: ['avenue'],
+      blvd: ['boulevard'], boul: ['boulevard'],
+      dr: ['drive', 'doctor'],
+      rd: ['road'], pl: ['place'], ct: ['court'],
+      ln: ['lane'], ter: ['terrace'], terr: ['terrace'],
+      pkwy: ['parkway'], pky: ['parkway'], hwy: ['highway'],
+      cir: ['circle'], pk: ['park'],
+      mlk: ['martin luther king'],
+      jr: ['jr', 'junior'],
+    };
+
+    function normalizeQuery(q) {
+      return q.toLowerCase()
+        .replace(/[.,'"`]/g, '')
+        .replace(/\b(\w)\.(\w)/g, '$1$2')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    // Match one query token against a street word list (as whole word, prefix,
+    // or multi-word phrase). Returns a score: 20=exact, 10=prefix, 5=contains.
+    function scoreToken(tok, streetWords, streetLower) {
+      const variants = [tok, ...(ABBREV[tok] || [])];
+      let best = 0;
+      for (const v of variants) {
+        if (v.includes(' ')) {
+          if (streetLower.includes(v)) best = Math.max(best, 20);
+          continue;
+        }
+        for (const sw of streetWords) {
+          if (sw === v) best = Math.max(best, 20);
+          else if (sw.startsWith(v)) best = Math.max(best, 10);
+          else if (v.length >= 4 && sw.includes(v)) best = Math.max(best, 5);
+        }
+      }
+      return best;
+    }
+
     function searchStreets(query) {
-      if (!query || query.length < 2) return [];
-      const q = query.toLowerCase().trim();
-      const words = q.split(/\s+/);
-      const scored = streetIndex.map(s => {
+      const q = normalizeQuery(query);
+      if (q.length < 2) return [];
+      const tokens = q.split(' ').filter(Boolean);
+
+      const scored = [];
+      for (const s of streetIndex) {
         let score = 0;
-        const lower = s.lower;
-        if (lower === q) score += 100;
-        else if (lower.startsWith(q)) score += 50;
-        else if (lower.includes(q)) score += 30;
-        else if (words.every(w => lower.includes(w))) score += 20;
-        else if (words.some(w => lower.includes(w))) score += 10;
-        const parts = lower.split(' ');
-        const mainPart = parts.filter(p => !['east', 'west', 'north', 'south'].includes(p)).join(' ');
-        if (mainPart.startsWith(q)) score += 15;
-        if (words.some(w => mainPart.startsWith(w))) score += 5;
-        return { ...s, score };
-      }).filter(s => s.score > 0);
+        let allMatched = true;
+        for (const tok of tokens) {
+          const ts = scoreToken(tok, s.words, s.lower);
+          if (ts === 0) { allMatched = false; break; }
+          score += ts;
+        }
+        if (!allMatched) continue;
+        if (s.lower === q) score += 100;
+        else if (s.lower.startsWith(q)) score += 40;
+        // Prefer shorter names when all else equal (more specific match)
+        score -= s.words.length;
+        scored.push({ ...s, score });
+      }
       scored.sort((a, b) => b.score - a.score);
       return scored.slice(0, 15);
     }
@@ -635,122 +672,26 @@
     }
 
     function fuzzyMatchStreet(parsed) {
-      const q = parsed.streetQuery.toLowerCase();
+      // Reuse the normalized search path for consistency with the Type tab.
+      const q = parsed.streetQuery || parsed.streetName || '';
       if (!q || q.length < 2) return null;
+      const hits = searchStreets(q);
+      if (hits.length > 0) return hits[0];
 
-      const words = q.split(/\s+/).filter(Boolean);
-
-      // Score each street
+      // Fallback: levenshtein against the core name for misheard speech.
+      const qWords = normalizeQuery(q).split(' ').filter(Boolean);
       const scored = streetIndex.map(s => {
         let score = 0;
-        const lower = s.lower;
-
-        // Exact match
-        if (lower === q) return { ...s, score: 1000 };
-
-        // Check if all query words appear in street name
-        const allMatch = words.every(w => lower.includes(w));
-        if (allMatch) score += 50;
-
-        // Check each significant word (not direction/type)
-        const streetParts = lower.split(' ');
-        const significantParts = streetParts.filter(p =>
-          !['east','west','north','south','street','avenue','boulevard','drive','place','road','court','lane','way','terrace','circle','parkway','park'].includes(p)
-        );
-
-        const queryNameWords = words.filter(w =>
-          !['east','west','north','south','street','avenue','boulevard','drive','place','road','court','lane','way','terrace','circle','parkway','park'].includes(w)
-        );
-
-        // Core name matching (most important)
-        for (const qw of queryNameWords) {
-          for (const sp of significantParts) {
-            if (sp === qw) score += 30;
-            else if (sp.startsWith(qw) || qw.startsWith(sp)) score += 20;
-            else {
-              const dist = levenshtein(qw, sp);
-              if (dist <= 2) score += (15 - dist * 5); // Close misspellings
-            }
+        for (const qw of qWords) {
+          for (const sw of s.words) {
+            const d = levenshtein(qw, sw);
+            if (d <= 2) score += Math.max(0, 15 - d * 5);
           }
         }
-
-        // Direction match bonus
-        if (parsed.direction) {
-          if (lower.includes(parsed.direction.toLowerCase())) score += 10;
-        }
-
-        // Street type match bonus
-        if (parsed.streetType) {
-          if (lower.includes(parsed.streetType.toLowerCase())) score += 5;
-        }
-
         return { ...s, score };
       }).filter(s => s.score > 5);
-
       scored.sort((a, b) => b.score - a.score);
-      return scored.length > 0 ? scored[0] : null;
-    }
-
-    // ========== Permission Gates ==========
-    const voicePermission = document.getElementById('voice-permission');
-    const gpsPermission = document.getElementById('gps-permission');
-    const gpsControls = document.getElementById('gps-controls');
-
-    // Check if mic permission was already granted
-    if (navigator.permissions) {
-      navigator.permissions.query({ name: 'microphone' }).then(result => {
-        if (result.state === 'granted') {
-          voicePermission.style.display = 'none';
-          document.getElementById('voice-supported').style.display = '';
-        }
-      }).catch(() => {});
-    }
-
-    document.getElementById('grant-mic-btn').addEventListener('click', () => {
-      navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
-        // Permission granted — stop the stream and show voice UI
-        stream.getTracks().forEach(t => t.stop());
-        voicePermission.style.display = 'none';
-        document.getElementById('voice-supported').style.display = '';
-      }).catch(() => {
-        document.getElementById('grant-mic-btn').textContent = 'Permission Denied';
-        document.getElementById('grant-mic-btn').style.background = 'var(--error)';
-        document.getElementById('grant-mic-btn').insertAdjacentHTML('afterend',
-          '<div style="margin-top:12px;font-size:13px;color:var(--text-muted);">Open your browser settings to allow microphone access for this site.</div>');
-      });
-    });
-
-    document.getElementById('grant-gps-btn').addEventListener('click', () => {
-      navigator.geolocation.getCurrentPosition(
-        () => {
-          // Permission granted — show GPS controls
-          gpsPermission.style.display = 'none';
-          gpsControls.style.display = '';
-        },
-        (err) => {
-          if (err.code === 1) {
-            document.getElementById('grant-gps-btn').textContent = 'Permission Denied';
-            document.getElementById('grant-gps-btn').style.background = 'var(--error)';
-            document.getElementById('grant-gps-btn').insertAdjacentHTML('afterend',
-              '<div style="margin-top:12px;font-size:13px;color:var(--text-muted);">Open your browser settings to allow location access for this site.</div>');
-          } else {
-            // Other error (unavailable, timeout) — still show controls
-            gpsPermission.style.display = 'none';
-            gpsControls.style.display = '';
-          }
-        },
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
-      );
-    });
-
-    // Also check if location already granted
-    if (navigator.permissions) {
-      navigator.permissions.query({ name: 'geolocation' }).then(result => {
-        if (result.state === 'granted') {
-          gpsPermission.style.display = 'none';
-          gpsControls.style.display = '';
-        }
-      }).catch(() => {});
+      return scored[0] || null;
     }
 
     // ========== Voice: Speech Recognition ==========
@@ -1043,9 +984,27 @@
         },
         (err) => {
           resetGPSButton();
-          let msg = 'Location access denied. Enable location services in your browser settings.';
-          if (err.code === 2) msg = 'Location unavailable. Try moving to an area with better signal.';
-          if (err.code === 3) msg = 'Location request timed out. Try again.';
+          const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+          let msg;
+          if (err.code === 1) {
+            msg = isIOS
+              ? 'Location denied. iPhone: Settings → Safari → Location → Allow, then reload. If installed as an app: Settings → Privacy → Location Services → (this app) → While Using.'
+              : 'Location denied. Android: tap the lock icon in the address bar → Permissions → Location → Allow, then reload.';
+          } else if (err.code === 2) {
+            // Retry once at lower accuracy — iOS sometimes fails high-accuracy indoors
+            navigator.geolocation.getCurrentPosition(
+              (pos) => {
+                const inD = isInDistrictGPS(pos.coords.latitude, pos.coords.longitude);
+                showResult(inD, `GPS: ${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)}`,
+                  `Accuracy: ~${Math.round(pos.coords.accuracy)}m (low-accuracy). ${inD ? 'Inside District 10A.' : 'Outside District 10A.'}`);
+              },
+              () => showResult(null, 'Location Unavailable', 'Move outdoors or near a window and try again.'),
+              { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
+            );
+            return;
+          } else {
+            msg = 'Location request timed out. Try again with a better signal.';
+          }
           showResult(null, 'Location Error', msg);
         },
         { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }

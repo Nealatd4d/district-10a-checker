@@ -110,6 +110,26 @@
     .panel { display: none; }
     .panel.active { display: block; }
 
+    /* Two-input row */
+    .addr-row { display: flex; gap: 8px; margin-bottom: 4px; }
+    .num-field {
+      width: 96px; padding: 14px 10px; font-size: 18px; font-weight: 600;
+      border: 2px solid var(--border); border-radius: var(--radius);
+      background: var(--surface); color: var(--text); outline: none;
+      text-align: center; -webkit-appearance: none;
+    }
+    .num-field:focus { border-color: var(--primary); }
+    .street-group { flex: 1; }
+    .street-group input { padding-left: 16px !important; }
+
+    /* Suggestion status pills */
+    .suggestion-item .num-status {
+      font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px;
+      margin-left: 6px; flex-shrink: 0;
+    }
+    .num-status.exact { background: var(--success-bg); color: var(--success); }
+    .num-status.in-range { background: var(--warning-bg); color: var(--warning); }
+
     /* Input */
     .input-group { position: relative; margin-bottom: 8px; }
     .input-group input {
@@ -134,10 +154,9 @@
 
     /* Suggestions */
     .suggestions {
-      position: absolute; top: calc(100% + 4px); left: 0; right: 0;
       background: var(--surface); border: 1px solid var(--border);
-      border-radius: var(--radius); box-shadow: var(--shadow-lg); z-index: 100;
-      max-height: 280px; overflow-y: auto; display: none;
+      border-radius: var(--radius); box-shadow: var(--shadow);
+      margin-top: 4px; max-height: 280px; overflow-y: auto; display: none;
       -webkit-overflow-scrolling: touch;
     }
     .suggestions.visible { display: block; }
@@ -369,30 +388,21 @@
 
     <!-- Address Panel -->
     <div id="panel-address" class="panel active">
-      <div id="step-street">
-        <div class="input-group">
-          <svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-          <input type="text" id="street-input" placeholder="Type a street name..."
+      <div class="addr-row">
+        <input type="text" id="number-input" class="num-field"
+          placeholder="1234" inputmode="numeric" autocomplete="off">
+        <div class="input-group street-group">
+          <input type="text" id="street-input" placeholder="Street name"
             autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" inputmode="text">
           <button class="clear-btn" id="clear-btn" aria-label="Clear">&times;</button>
-          <div class="suggestions" id="suggestions"></div>
-        </div>
-        <div id="match-count" class="match-count"></div>
-      </div>
-      <div id="step-number" style="display:none;">
-        <div class="selected-street" id="selected-street-label">
-          <span id="street-name-display"></span>
-          <button class="change-btn" id="change-street-btn">Change</button>
-        </div>
-        <div class="step-label">Enter house number</div>
-        <div class="number-input-row">
-          <input type="text" id="number-input" placeholder="e.g. 7500" inputmode="numeric" autocomplete="off">
-          <button class="check-num-btn" id="check-num-btn" disabled>Check</button>
         </div>
       </div>
+      <div class="suggestions" id="suggestions"></div>
+      <div id="match-count" class="match-count"></div>
+      <button class="check-num-btn" id="check-btn" disabled style="width:100%;margin-top:8px;padding:14px;font-size:16px;font-weight:600;border:none;border-radius:var(--radius);background:var(--primary);color:#fff;cursor:pointer;">Check Address</button>
       <div class="tips" id="tips-box">
-        <strong>100% Offline</strong>
-        All 23,139 known addresses in District 10A are loaded locally. No internet needed.
+        <strong>Tip</strong>
+        Enter the house number and street in any order. Number narrows the street list automatically.
       </div>
     </div>
 
@@ -450,14 +460,48 @@
       return isPointInPolygon(lat, lng, DISTRICT_POLYGON);
     }
 
+    // Approx meters to nearest polygon vertex (good enough for "how close").
+    function metersToBoundary(lat, lng) {
+      const R = 6371000, toRad = x => x * Math.PI / 180;
+      const la1 = toRad(lat);
+      let min = Infinity;
+      for (const p of DISTRICT_POLYGON) {
+        const dLat = toRad(p[0] - lat), dLng = toRad(p[1] - lng);
+        const la2 = toRad(p[0]);
+        const h = Math.sin(dLat / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLng / 2) ** 2;
+        const d = 2 * R * Math.asin(Math.sqrt(h));
+        if (d < min) min = d;
+      }
+      return min;
+    }
+    const mToFt = m => Math.round(m * 3.281);
+
     // ========== Search index ==========
+    function stripOrdinal(w) {
+      return w.replace(/^(\d+)(st|nd|rd|th)$/i, '$1');
+    }
+    function stripUnit(addr) {
+      return String(addr)
+        .replace(/\s*(?:#|apt\b|apartment\b|unit\b|ste\b|suite\b|fl\b|floor\b|rm\b|room\b)\s*[a-z0-9-]+.*$/i, '')
+        .trim();
+    }
     const streetNames = Object.keys(DISTRICT_ADDRESSES).sort();
-    const streetIndex = streetNames.map(name => ({
-      name,
-      lower: name.toLowerCase(),
-      words: name.toLowerCase().split(/\s+/),
-      data: DISTRICT_ADDRESSES[name]
-    }));
+    const streetIndex = streetNames.map(name => {
+      const lower = name.toLowerCase();
+      const words = lower.split(/\s+/);
+      const data = DISTRICT_ADDRESSES[name];
+      const nums = data.nums;
+      const numSet = new Set(nums.map(n => n.toUpperCase()));
+      const numInts = nums.map(n => parseInt(n, 10)).filter(n => !isNaN(n));
+      numInts.sort((a, b) => a - b);
+      return {
+        name, lower, words,
+        wordsStripped: words.map(stripOrdinal),
+        data, numSet, numInts,
+        numMin: numInts.length ? numInts[0] : null,
+        numMax: numInts.length ? numInts[numInts.length - 1] : null,
+      };
+    });
 
     // Each abbreviation maps to ALL possible expansions. "st" is ambiguous
     // (saint OR street) so we try both. DB streets are already in long form
@@ -485,20 +529,31 @@
         .trim();
     }
 
-    // Match one query token against a street word list (as whole word, prefix,
-    // or multi-word phrase). Returns a score: 20=exact, 10=prefix, 5=contains.
-    function scoreToken(tok, streetWords, streetLower) {
+    // Match one query token against a street's word list (whole word,
+    // prefix, phrase, or fuzzy). Returns 0..20.
+    function scoreToken(tok, s) {
+      const tokS = stripOrdinal(tok);
       const variants = [tok, ...(ABBREV[tok] || [])];
       let best = 0;
       for (const v of variants) {
         if (v.includes(' ')) {
-          if (streetLower.includes(v)) best = Math.max(best, 20);
+          if (s.lower.includes(v)) best = Math.max(best, 20);
           continue;
         }
-        for (const sw of streetWords) {
-          if (sw === v) best = Math.max(best, 20);
-          else if (sw.startsWith(v)) best = Math.max(best, 10);
+        const vS = stripOrdinal(v);
+        for (let i = 0; i < s.words.length; i++) {
+          const sw = s.words[i], swS = s.wordsStripped[i];
+          if (sw === v || swS === vS) best = Math.max(best, 20);
+          else if (sw.startsWith(v) || swS.startsWith(vS)) best = Math.max(best, 10);
           else if (v.length >= 4 && sw.includes(v)) best = Math.max(best, 5);
+        }
+      }
+      // Levenshtein fallback for typos (only if still no match)
+      if (best === 0 && tok.length >= 4) {
+        for (const sw of s.words) {
+          if (Math.abs(sw.length - tok.length) > 2) continue;
+          const d = levenshtein(tok, sw);
+          if (d <= 2) best = Math.max(best, 12 - d * 3);
         }
       }
       return best;
@@ -514,27 +569,76 @@
         let score = 0;
         let allMatched = true;
         for (const tok of tokens) {
-          const ts = scoreToken(tok, s.words, s.lower);
+          const ts = scoreToken(tok, s);
           if (ts === 0) { allMatched = false; break; }
           score += ts;
         }
         if (!allMatched) continue;
         if (s.lower === q) score += 100;
         else if (s.lower.startsWith(q)) score += 40;
-        // Prefer shorter names when all else equal (more specific match)
-        score -= s.words.length;
+        score -= s.words.length; // prefer specific matches
         scored.push({ ...s, score });
       }
       scored.sort((a, b) => b.score - a.score);
       return scored.slice(0, 15);
     }
 
+    // Annotate a street list with the number's status on each street.
+    function annotateByNumber(list, numStr) {
+      if (!numStr) return list;
+      const clean = stripUnit(numStr).toUpperCase();
+      const n = parseInt(clean, 10);
+      return list.map(r => {
+        let numStatus = null;
+        if (r.numSet.has(clean)) numStatus = 'exact';
+        else if (!isNaN(n) && r.numMin != null && n >= r.numMin && n <= r.numMax) numStatus = 'in-range';
+        else if (!isNaN(n) && r.numMin != null) numStatus = 'out-of-range';
+        return { ...r, numStatus };
+      });
+    }
+
+    // When user typed only a number: return streets where it fits.
+    function searchByNumberOnly(numStr) {
+      const clean = stripUnit(numStr).toUpperCase();
+      const n = parseInt(clean, 10);
+      if (isNaN(n)) return [];
+      const hits = [];
+      for (const s of streetIndex) {
+        if (s.numMin == null) continue;
+        if (s.numSet.has(clean)) hits.push({ ...s, numStatus: 'exact', score: 100 });
+        else if (n >= s.numMin && n <= s.numMax) hits.push({ ...s, numStatus: 'in-range', score: 50 });
+      }
+      hits.sort((a, b) => b.score - a.score);
+      return hits.slice(0, 15);
+    }
+
+    // Full address check — returns tiered status.
     function checkAddressOnStreet(streetName, addrNum) {
-      const street = DISTRICT_ADDRESSES[streetName];
-      if (!street) return { found: false };
-      const numStr = String(addrNum).trim().toUpperCase();
-      const found = street.nums.some(n => n === numStr);
-      return { found, street: streetName, num: numStr, zips: street.zips, totalOnStreet: street.nums.length };
+      const s = streetIndex.find(x => x.name === streetName);
+      if (!s) return { status: 'no-street' };
+      const clean = stripUnit(addrNum).toUpperCase();
+      const n = parseInt(clean, 10);
+      if (s.numSet.has(clean)) {
+        return { status: 'exact', num: clean, street: streetName, zips: s.data.zips };
+      }
+      if (!isNaN(n) && s.numMin != null && n >= s.numMin && n <= s.numMax) {
+        // nearest known below/above
+        const below = [...s.numInts].reverse().find(x => x < n);
+        const above = s.numInts.find(x => x > n);
+        return {
+          status: 'in-range', num: clean, street: streetName,
+          zips: s.data.zips,
+          nearest: [below, above].filter(v => v != null),
+          range: [s.numMin, s.numMax],
+        };
+      }
+      if (s.numMin != null) {
+        return {
+          status: 'out-of-range', num: clean, street: streetName,
+          range: [s.numMin, s.numMax],
+        };
+      }
+      return { status: 'no-nums', num: clean, street: streetName };
     }
 
     // ========== Voice: Parse spoken address ==========
@@ -847,19 +951,28 @@
         const houseNum = bestParsed.houseNum;
 
         if (houseNum) {
-          // We have both street and number — do a full check
-          const result = checkAddressOnStreet(streetName, houseNum);
-          if (result.found) {
-            showResult(true, `${result.num} ${streetName}`,
-              `ZIP: ${result.zips.join(', ')} — Exact match in district database`);
+          // Populate the Type tab inputs so the user can see/edit
+          numberInput.value = houseNum;
+          streetInput.value = streetName;
+          checkBtn.disabled = false;
+
+          const r = checkAddressOnStreet(streetName, houseNum);
+          const addr = `${r.num || houseNum} ${streetName}`;
+          if (r.status === 'exact') {
+            showResult(true, addr, `Exact match. ZIP: ${r.zips.join(', ')}.`);
+          } else if (r.status === 'in-range') {
+            const nearest = r.nearest.length ? ` Nearest known: ${r.nearest.join(', ')}.` : '';
+            showResult(true, addr, `Likely in district — within block range ${r.range[0]}–${r.range[1]}.${nearest}`);
+          } else if (r.status === 'out-of-range') {
+            showResult(false, addr, `Street in district, but ${r.num} is outside known range (${r.range[0]}–${r.range[1]}).`);
           } else {
-            showResult(null, `${houseNum} ${streetName}`,
-              `Street IS in district. Number ${houseNum} not in database (${result.totalOnStreet} known addresses on this street).`);
+            showResult(null, addr, 'Street is in district. Unable to verify the number.');
           }
         } else {
           // Only matched the street, no house number parsed
+          streetInput.value = streetName;
           showResult(null, streetName,
-            `Street is in District 10A, but no house number was detected. Try again with the full address.`);
+            `Street is in District 10A, but no house number was detected. Say the full address, or type the number.`);
         }
       }, 300);
     }
@@ -869,12 +982,8 @@
     const suggestionsEl = document.getElementById('suggestions');
     const clearBtn = document.getElementById('clear-btn');
     const matchCount = document.getElementById('match-count');
-    const stepStreet = document.getElementById('step-street');
-    const stepNumber = document.getElementById('step-number');
-    const streetNameDisplay = document.getElementById('street-name-display');
     const numberInput = document.getElementById('number-input');
-    const checkNumBtn = document.getElementById('check-num-btn');
-    const changeStreetBtn = document.getElementById('change-street-btn');
+    const checkBtn = document.getElementById('check-btn');
     const gpsBtn = document.getElementById('gps-btn');
     const resultEl = document.getElementById('result');
     const tipsBox = document.getElementById('tips-box');
@@ -896,32 +1005,66 @@
       });
     });
 
-    streetInput.addEventListener('input', () => {
-      const val = streetInput.value.trim();
-      clearBtn.classList.toggle('visible', val.length > 0);
-      if (val.length < 2) { suggestionsEl.classList.remove('visible'); matchCount.textContent = ''; return; }
-      const results = searchStreets(val);
-      if (results.length === 0) {
-        suggestionsEl.innerHTML = '<div class="suggestion-item"><span class="addr-main">No matching streets</span></div>';
-        matchCount.textContent = '';
-      } else {
-        matchCount.textContent = `${results.length} street${results.length > 1 ? 's' : ''} found`;
-        suggestionsEl.innerHTML = results.map(r => {
-          const zips = r.data.zips.join(', ');
-          return `<div class="suggestion-item" data-street="${r.name}" tabindex="0">
-            <span class="addr-main">${highlightMatch(r.name, streetInput.value.trim())}</span>
-            <span class="addr-zip">${zips}</span>
-          </div>`;
-        }).join('');
-      }
-      suggestionsEl.classList.add('visible');
-    });
-
     function highlightMatch(text, query) {
+      if (!query) return text;
       const idx = text.toLowerCase().indexOf(query.toLowerCase());
       if (idx === -1) return text;
       return text.substring(0, idx) + '<span class="addr-match">' + text.substring(idx, idx + query.length) + '</span>' + text.substring(idx + query.length);
     }
+
+    function renderSuggestions(results, streetQuery) {
+      if (results.length === 0) {
+        suggestionsEl.innerHTML = '<div class="suggestion-item"><span class="addr-main">No matching streets</span></div>';
+        matchCount.textContent = '';
+      } else {
+        matchCount.textContent = `${results.length} street${results.length > 1 ? 's' : ''}`;
+        suggestionsEl.innerHTML = results.map(r => {
+          const zips = r.data.zips.join(', ');
+          const statusBadge = r.numStatus === 'exact'
+            ? '<span class="num-status exact">✓ match</span>'
+            : r.numStatus === 'in-range'
+              ? '<span class="num-status in-range">in block</span>'
+              : '';
+          return `<div class="suggestion-item" data-street="${r.name}" tabindex="0">
+            <span class="addr-main">${highlightMatch(r.name, streetQuery)}</span>
+            ${statusBadge}<span class="addr-zip">${zips}</span>
+          </div>`;
+        }).join('');
+      }
+      suggestionsEl.style.display = 'block';
+    }
+
+    function updateSuggestions() {
+      const streetQ = streetInput.value.trim();
+      const numQ = numberInput.value.trim();
+      clearBtn.classList.toggle('visible', streetQ.length > 0);
+      checkBtn.disabled = !(streetQ.length && numQ.length);
+
+      // Pick strategy based on what's filled
+      if (streetQ.length < 2 && !numQ) {
+        suggestionsEl.style.display = 'none';
+        matchCount.textContent = '';
+        return;
+      }
+      let results;
+      if (streetQ.length < 2 && numQ) {
+        results = searchByNumberOnly(numQ);
+      } else {
+        results = annotateByNumber(searchStreets(streetQ), numQ);
+        // When a number is present, prefer streets where it fits
+        if (numQ) {
+          results = [...results].sort((a, b) => {
+            const rank = x => x.numStatus === 'exact' ? 0 : x.numStatus === 'in-range' ? 1 : x.numStatus === 'out-of-range' ? 3 : 2;
+            const r = rank(a) - rank(b);
+            return r !== 0 ? r : (b.score || 0) - (a.score || 0);
+          });
+        }
+      }
+      renderSuggestions(results, streetQ);
+    }
+
+    streetInput.addEventListener('input', updateSuggestions);
+    numberInput.addEventListener('input', updateSuggestions);
 
     suggestionsEl.addEventListener('click', (e) => {
       const item = e.target.closest('.suggestion-item');
@@ -930,42 +1073,71 @@
     });
 
     function selectStreet(name) {
-      selectedStreet = name; suggestionsEl.classList.remove('visible');
-      streetInput.value = name; matchCount.textContent = ''; tipsBox.style.display = 'none';
-      stepStreet.style.display = 'none'; stepNumber.style.display = 'block';
-      streetNameDisplay.textContent = name; numberInput.value = '';
-      numberInput.focus(); checkNumBtn.disabled = true; resultEl.classList.remove('visible');
+      selectedStreet = name;
+      streetInput.value = name;
+      suggestionsEl.style.display = 'none';
+      matchCount.textContent = '';
+      checkBtn.disabled = !numberInput.value.trim();
+      // If we already have a number, check immediately
+      if (numberInput.value.trim()) {
+        runCheck();
+      } else {
+        numberInput.focus();
+      }
     }
 
-    changeStreetBtn.addEventListener('click', () => {
-      stepNumber.style.display = 'none'; stepStreet.style.display = 'block';
-      tipsBox.style.display = 'block'; selectedStreet = null;
-      streetInput.value = ''; streetInput.focus(); resultEl.classList.remove('visible');
+    numberInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && numberInput.value.trim() && streetInput.value.trim()) runCheck();
     });
+    streetInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && numberInput.value.trim() && streetInput.value.trim()) runCheck();
+    });
+    checkBtn.addEventListener('click', runCheck);
 
-    numberInput.addEventListener('input', () => { checkNumBtn.disabled = !numberInput.value.trim(); });
-    numberInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && numberInput.value.trim()) checkAddress(); });
-    checkNumBtn.addEventListener('click', checkAddress);
+    function runCheck() {
+      const streetQ = streetInput.value.trim();
+      const numQ = numberInput.value.trim();
+      if (!streetQ || !numQ) return;
 
-    function checkAddress() {
-      if (!selectedStreet || !numberInput.value.trim()) return;
-      const result = checkAddressOnStreet(selectedStreet, numberInput.value.trim());
-      if (result.found) {
-        showResult(true, `${result.num} ${result.street}`, `ZIP: ${result.zips.join(', ')} — Exact match found in district database`);
+      // Resolve the street: exact-name match first, else top search hit
+      let streetName = streetIndex.find(s => s.name === streetQ)?.name;
+      if (!streetName) {
+        const hits = searchStreets(streetQ);
+        if (hits.length === 0) {
+          showResult(false, `${numQ} ${streetQ}`, 'Street not found in District 10A.');
+          return;
+        }
+        streetName = hits[0].name;
+      }
+
+      const r = checkAddressOnStreet(streetName, numQ);
+      const addr = `${r.num || numQ} ${streetName}`;
+      if (r.status === 'exact') {
+        showResult(true, addr, `Exact match. ZIP: ${r.zips.join(', ')}.`);
+      } else if (r.status === 'in-range') {
+        const nearest = r.nearest.length ? ` Nearest known: ${r.nearest.join(', ')}.` : '';
+        showResult(true, addr, `Likely in district — number is within the known block range ${r.range[0]}–${r.range[1]}.${nearest} ZIP: ${r.zips.join(', ')}.`);
+      } else if (r.status === 'out-of-range') {
+        showResult(false, addr, `Street is in district, but ${r.num} is outside its known range (${r.range[0]}–${r.range[1]}). Verify the number.`);
       } else {
-        showResult(null, `${result.num} ${result.street}`,
-          `This specific number was not found in the database. The street IS in the district, but verify this address number is valid. The database has ${result.totalOnStreet} known addresses on this street.`);
+        showResult(null, addr, 'Street is in district. Unable to verify this number.');
       }
     }
 
     clearBtn.addEventListener('click', () => {
-      streetInput.value = ''; clearBtn.classList.remove('visible');
-      suggestionsEl.classList.remove('visible'); matchCount.textContent = '';
-      resultEl.classList.remove('visible'); streetInput.focus();
+      streetInput.value = ''; numberInput.value = '';
+      clearBtn.classList.remove('visible');
+      suggestionsEl.style.display = 'none';
+      matchCount.textContent = '';
+      checkBtn.disabled = true;
+      resultEl.classList.remove('visible');
+      streetInput.focus();
     });
 
     document.addEventListener('click', (e) => {
-      if (!e.target.closest('.input-group')) suggestionsEl.classList.remove('visible');
+      if (!e.target.closest('.addr-row') && !e.target.closest('.suggestions')) {
+        suggestionsEl.style.display = 'none';
+      }
     });
 
     // GPS
@@ -978,8 +1150,12 @@
           const lat = pos.coords.latitude, lng = pos.coords.longitude;
           const accuracy = Math.round(pos.coords.accuracy);
           const inDistrict = isInDistrictGPS(lat, lng);
+          const distFt = mToFt(metersToBoundary(lat, lng));
+          const boundaryNote = inDistrict
+            ? `~${distFt} ft inside the district boundary.`
+            : `~${distFt} ft outside the district boundary.`;
           showResult(inDistrict, `GPS: ${lat.toFixed(5)}, ${lng.toFixed(5)}`,
-            `Accuracy: ~${accuracy}m. ${inDistrict ? 'This location is within District 10A.' : 'This location is outside District 10A.'}`);
+            `Accuracy: ±${accuracy}m. ${boundaryNote}`);
           resetGPSButton();
         },
         (err) => {
@@ -994,9 +1170,11 @@
             // Retry once at lower accuracy — iOS sometimes fails high-accuracy indoors
             navigator.geolocation.getCurrentPosition(
               (pos) => {
-                const inD = isInDistrictGPS(pos.coords.latitude, pos.coords.longitude);
-                showResult(inD, `GPS: ${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)}`,
-                  `Accuracy: ~${Math.round(pos.coords.accuracy)}m (low-accuracy). ${inD ? 'Inside District 10A.' : 'Outside District 10A.'}`);
+                const la = pos.coords.latitude, ln = pos.coords.longitude;
+                const inD = isInDistrictGPS(la, ln);
+                const d = mToFt(metersToBoundary(la, ln));
+                showResult(inD, `GPS: ${la.toFixed(5)}, ${ln.toFixed(5)}`,
+                  `Low-accuracy (±${Math.round(pos.coords.accuracy)}m). ~${d} ft ${inD ? 'inside' : 'outside'} boundary.`);
               },
               () => showResult(null, 'Location Unavailable', 'Move outdoors or near a window and try again.'),
               { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
@@ -1035,22 +1213,18 @@
       resultEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
 
-    // Reset — always go back to street name entry
+    // Reset — clear inputs and hide result
     document.getElementById('reset-btn').addEventListener('click', () => {
       resultEl.classList.remove('visible');
-      // Reset voice UI
       if (voiceTranscript) voiceTranscript.classList.remove('visible');
-      // Always reset back to street step
-      stepNumber.style.display = 'none';
-      stepStreet.style.display = 'block';
-      tipsBox.style.display = 'block';
       selectedStreet = null;
       streetInput.value = '';
       numberInput.value = '';
       clearBtn.classList.remove('visible');
       matchCount.textContent = '';
-      checkNumBtn.disabled = true;
-      streetInput.focus();
+      suggestionsEl.style.display = 'none';
+      checkBtn.disabled = true;
+      numberInput.focus();
     });
   </script>
   <script>
